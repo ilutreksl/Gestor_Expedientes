@@ -715,7 +715,7 @@ class SettingsWindow(ctk.CTkToplevel):
                                         command=self._on_setting_changed)
         switch_busqueda.grid(row=row, column=1, sticky="w", padx=10, pady=8)
         self._add_tooltip(switch_busqueda,
-                          "Muestra el botón 🔍 junto al campo Número Albarán "
+                          "Muestra el botón 🔍 junto al campo Albarán Asociado "
                           "en la pestaña Contabilidad")
         row += 1
 

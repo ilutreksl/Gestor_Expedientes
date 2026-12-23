@@ -15,6 +15,7 @@ from lib.ui_mixins.email_mixin import EmailMixin
 from lib.ui_mixins.clientes_mixin import ClientesMixin
 from lib.ui_mixins.dispositivos_qr_mixin import DispositivosQRMixin
 from lib.ui_mixins.trazabilidad_mixin import TrazabilidadMixin
+from lib.login_config import leer_login_requiere_password, es_usuario_admin
 
 #try:
 #    locale.setlocale(locale.LC_ALL, 'es_ES.UTF-8')
@@ -94,6 +95,9 @@ class LoginApp(ctk.CTk):
         self.error_label = ctk.CTkLabel(login_frame, text="", text_color="red")
         self.error_label.pack(pady=5)
 
+        # Consultar la opción global de contraseña sin retrasar el pintado de la ventana
+        self.after(100, self._actualizar_placeholder_password)
+
     def conectar_db(self):
         """Intenta conectar a la base de datos."""
         try:
@@ -143,12 +147,27 @@ class LoginApp(ctk.CTk):
             ctk.set_default_color_theme("themes/BH_rime.json")
             ctk.set_appearance_mode("light")
 
+    def _actualizar_placeholder_password(self):
+        """Si el admin ha desactivado la contraseña, indicarlo en el campo de contraseña."""
+        try:
+            if not leer_login_requiere_password(self.conectar_db):
+                self.password_entry.configure(placeholder_text="Contraseña (solo admin)")
+        except Exception:
+            pass
+
     def verificar_login(self):
         """Comprueba las credenciales del usuario."""
-        username = self.username_entry.get()
+        username = self.username_entry.get().strip()
         password = self.password_entry.get()
-        
-        if not username or not password:
+
+        if not username:
+            self.error_label.configure(text="Rellena todos los campos.")
+            return
+
+        # Opción global (Ajustes del admin): ¿se requiere contraseña para iniciar sesión?
+        # El usuario admin la necesita siempre.
+        requiere_password = leer_login_requiere_password(self.conectar_db)
+        if requiere_password and not password:
             self.error_label.configure(text="Rellena todos los campos.")
             return
 
@@ -170,6 +189,14 @@ class LoginApp(ctk.CTk):
 
         if resultado:
             password_hash, rol = resultado
+            if not requiere_password and not es_usuario_admin(username, rol):
+                logger.info(f"Inicio de sesión sin contraseña (opción desactivada por admin): '{username}'")
+                self.error_label.configure(text=f"✅ Acceso concedido", text_color="green")
+                self.abrir_ventana_principal(username, rol)
+                return
+            if not password:
+                self.error_label.configure(text="El usuario admin debe introducir la contraseña.")
+                return
             try:
                 if bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8')):
                     self.error_label.configure(text=f"✅ Acceso concedido", text_color="green")
@@ -665,6 +692,40 @@ class VentanaPrincipal(ctk.CTkToplevel, BusquedaMixin, DashboardMixin, TareasDas
         except Exception as e:
             logger.error(f"Error en migración columnas secciones informe rma_maestro: {e}")
 
+    def _migrar_columna_factura_origen(self):
+        """Añade a rma_maestro la columna factura_origen (pestaña Contabilidad, debajo de
+        "Albarán Asociado"). Funciona tanto en SQLite local como en Turso."""
+        try:
+            result = self.master.conectar_db()
+            if isinstance(result, tuple):
+                conn, cursor = result
+            else:
+                conn = result
+                cursor = conn.cursor() if conn else None
+
+            if not conn or not cursor:
+                return
+
+            try:
+                cursor.execute("PRAGMA table_info('rma_maestro')")
+                cols_actuales = [row[1] for row in cursor.fetchall()]
+            except Exception:
+                cols_actuales = []
+
+            if 'factura_origen' not in cols_actuales:
+                try:
+                    cursor.execute("ALTER TABLE rma_maestro ADD COLUMN factura_origen TEXT DEFAULT ''")
+                    conn.commit()
+                    logger.info("Columna 'factura_origen' añadida a rma_maestro")
+                except Exception as e:
+                    err_str = str(e).lower()
+                    if "duplicate" not in err_str and "already exists" not in err_str:
+                        logger.warning(f"Info al añadir 'factura_origen' en rma_maestro: {e}")
+
+            conn.close()
+        except Exception as e:
+            logger.error(f"Error en migración columna factura_origen rma_maestro: {e}")
+
     def _obtener_version_esquema(self):
         """Lee la versión de esquema almacenada en db_meta."""
         try:
@@ -746,6 +807,11 @@ class VentanaPrincipal(ctk.CTkToplevel, BusquedaMixin, DashboardMixin, TareasDas
             self._migrar_columnas_secciones_informe()
         except Exception as e:
             logger.error(f"Error en migración columnas secciones informe: {e}")
+
+        try:
+            self._migrar_columna_factura_origen()
+        except Exception as e:
+            logger.error(f"Error en migración columna factura_origen: {e}")
 
         # Marcar versión como aplicada
         self._guardar_version_esquema(version_actual)

@@ -117,3 +117,101 @@ def buscar_pdf_en_carpeta(carpeta, nombre_archivo):
                     return os.path.join(raiz, archivo)
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Albarán Asociado: extracción y comparación de números de albarán
+# ---------------------------------------------------------------------------
+# Un mismo campo "Albarán Asociado" puede contener varios albaranes y texto extra
+# (p.ej. "AL26/0007 - AL26/0010 (F-123)"). Los formatos (globales, editables por el
+# admin en Ajustes) permiten localizar cada albarán dentro del texto, sin depender de
+# los separadores que haya usado cada usuario.
+
+CLAVE_FORMATOS_ALBARAN = "formatos_albaran_asociado"
+FORMATOS_ALBARAN_POR_DEFECTO = "AL{Y}/{N}"
+
+_TOKEN_RE = re.compile(r'\{([A-Za-z0-9]+)\}')
+
+
+def parsear_formatos_albaran(texto):
+    """Convierte el texto del ajuste (un formato por línea) en lista de formatos."""
+    return [linea.strip() for linea in str(texto or "").splitlines() if linea.strip()]
+
+
+def validar_formato_albaran(formato):
+    """Devuelve None si el formato es válido, o un texto con el error."""
+    tokens = _TOKEN_RE.findall(formato)
+    if 'N' not in tokens:
+        return f"El formato '{formato}' debe contener {{N}} (número del albarán)."
+    desconocidos = [t for t in tokens if t not in ('Y', 'N')]
+    if desconocidos:
+        return (f"El formato '{formato}' contiene códigos no válidos: "
+                f"{', '.join('{' + t + '}' for t in desconocidos)}. Solo se admiten {{Y}} y {{N}}.")
+    return None
+
+
+def _compilar_formato(formato):
+    """Construye la regex de un formato. Entre cada carácter literal y cada código se
+    admiten espacios opcionales ("AL 26 / 0007"). {Y} = 2 o 4 cifras, {N} = cifras."""
+    partes = []
+    nombres = []
+    pos = 0
+    for m in _TOKEN_RE.finditer(formato):
+        for car in formato[pos:m.start()]:
+            if not car.isspace():
+                partes.append(re.escape(car))
+        nombre = m.group(1)
+        nombres.append(nombre)
+        partes.append(r'(\d{4}|\d{2})' if nombre == 'Y' else r'(\d+)')
+        pos = m.end()
+    for car in formato[pos:]:
+        if not car.isspace():
+            partes.append(re.escape(car))
+    # No empezar a mitad de una palabra ("XAL26/7") ni terminar a mitad de un número.
+    # Sí se permite empezar tras una cifra, para albaranes pegados ("AL26/0007AL26/0008").
+    regex = r'(?<![A-Za-z])' + r'\s*'.join(partes) + r'(?!\d)'
+    return re.compile(regex, re.IGNORECASE), nombres
+
+
+def extraer_albaranes_detalle(texto, formatos):
+    """Como extraer_albaranes, pero devuelve una lista de
+    (clave_normalizada, texto_encontrado, numero_sin_ceros) sin repetir claves."""
+    resultado = []
+    vistas = set()
+    texto = str(texto or "")
+    for formato in formatos:
+        if validar_formato_albaran(formato):
+            continue
+        regex, nombres = _compilar_formato(formato)
+        for m in regex.finditer(texto):
+            clave = formato
+            numero = ''
+            for i, nombre in enumerate(nombres):
+                valor = m.group(i + 1)
+                # Año: últimas 2 cifras ("2026" = "26"); número: sin ceros a la izquierda
+                if nombre == 'Y':
+                    valor = valor[-2:]
+                else:
+                    valor = valor.lstrip('0') or '0'
+                    numero = valor
+                clave = clave.replace('{' + nombre + '}', valor, 1)
+            clave = re.sub(r'\s+', '', clave).upper()
+            if clave not in vistas:
+                vistas.add(clave)
+                resultado.append((clave, re.sub(r'\s+', ' ', m.group(0)).strip(), numero))
+    return resultado
+
+
+def extraer_albaranes(texto, formatos):
+    """Devuelve {clave_normalizada: texto_encontrado} con los albaranes encontrados en
+    `texto` según `formatos`. La clave ignora mayúsculas, espacios y ceros a la
+    izquierda (y el año se toma con 2 cifras), de modo que "AL26/0007", "al26/7",
+    "AL 26 / 007" y "AL2026/7" dan la misma clave."""
+    return {clave: encontrado for clave, encontrado, _ in extraer_albaranes_detalle(texto, formatos)}
+
+
+def normalizar_albaran_libre(valor):
+    """Normalización para textos que no encajan con ningún formato: quita lo que va
+    entre paréntesis (factura anotada en expedientes antiguos), espacios y mayúsculas."""
+    texto = re.sub(r"\([^)]*\)?", "", str(valor or ""))
+    return re.sub(r"\s+", "", texto).lower()

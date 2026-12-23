@@ -1,3 +1,12 @@
+Cambio V.1.2.28 - 🔐 Albarán Asociado obligatorio e inicio de sesión configurable
+
+- En la pestaña "💰 Contabilidad" de la ficha, el campo "Número Albarán" pasa a llamarse "Albarán Asociado" (mantiene el botón 🔍 para buscar y adjuntar el albarán).
+- El "Albarán Asociado" es ahora obligatorio para crear un expediente nuevo. Si está vacío, se avisa y se lleva al usuario a la pestaña Contabilidad. Los expedientes ya existentes no se ven afectados.
+- Al crear un expediente se comprueba si el Albarán Asociado ya está en otro expediente (de cualquier estado). Se localiza cada albarán dentro del campo aunque haya varios (separados por -, /, _, \, comas, etc.) o la factura anotada entre paréntesis, sin distinguir mayúsculas ni espacios y sin tener en cuenta los ceros a la izquierda (AL26/0007 = AL26/7). Si el albarán escrito no tiene el formato esperado, se avisa de que no se puede hacer la comprobación completa y de que el expediente podría estar duplicado. Si coincide, se muestra un aviso con los expedientes coincidentes y un botón para abrirlos, y no se permite crear el expediente salvo que lo autorice un usuario del Dpto. Tecnico o el admin. La autorización queda registrada en el historial.
+- Nueva opción en el menú "⚙️ Admin" (Funciones de Administración): "📄 Formatos de Albarán Asociado" (por defecto AL{Y}/{N}), común para todos los equipos. Admite varios formatos, uno por línea, para poder cambiar el formato en el futuro sin tocar código, e incluye un botón para probarlos.
+- Nuevo campo "Factura Origen" en la pestaña Contabilidad, debajo de "Albarán Asociado" (nueva columna factura_origen en la base de datos).
+- Nueva opción en el menú "⚙️ Admin" (Funciones de Administración): "🔐 Inicio de Sesión", con la casilla "Requerir contraseña para iniciar sesión". Si se desmarca, los usuarios entran solo con su nombre de usuario en todos los equipos. El usuario admin siempre debe introducir su contraseña.
+
 Cambio V.1.2.27 - 🚀 Rendimiento y seguridad de datos
 
 - 🔴 Corregido riesgo de perder artículos al guardar expediente: el borrado y la inserción de artículos se envían ahora en una sola petición transaccional a Turso (todo o nada). Si la red falla entre medio, no se quedan artículos a medias y el usuario recibe un aviso claro.

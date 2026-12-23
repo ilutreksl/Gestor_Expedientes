@@ -1287,8 +1287,9 @@ class RmaEditorMixin:
         # D) PESTAÑA CONTABILIDAD
         fila_cont = 0
         self.crear_campo(contabilidad_frame, fila_cont, "Resultado Expediente:", "Resultado_Expediente", tipo="optionmenu", opciones=self.OPCIONES["Resultado_Expediente"], valor_defecto=self.OPCIONES["Resultado_Expediente"][0]); fila_cont += 1
-        # Campo Número Albarán con botón de búsqueda de PDF
-        ctk.CTkLabel(contabilidad_frame, text="Número Albarán:").grid(
+        # Campo "Albarán Asociado" (columna numero_albaran) con botón de búsqueda de PDF.
+        # Obligatorio para crear un expediente nuevo (ver guardar_nuevo_rma).
+        ctk.CTkLabel(contabilidad_frame, text="Albarán Asociado:").grid(
             row=fila_cont, column=0, padx=10, pady=5, sticky="w")
         self.entry_Numero_Albaran = ctk.CTkEntry(contabilidad_frame, width=300, state="normal")
         self.entry_Numero_Albaran.grid(row=fila_cont, column=1, padx=10, pady=5, sticky="ew")
@@ -1305,6 +1306,7 @@ class RmaEditorMixin:
         if not self.user_settings.get("busqueda_albaranes_activa", False):
             self.btn_buscar_albaran.grid_remove()
         fila_cont += 1
+        self.crear_campo(contabilidad_frame, fila_cont, "Factura Origen:", "factura_origen"); fila_cont += 1
         self.crear_campo(contabilidad_frame, fila_cont, "Fecha Doc. Cliente:", "Fecha_Doc_Cliente"); fila_cont += 1
 
         # Nuevos campos de reposición y abono
@@ -2874,7 +2876,8 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
             'Modelo', 'N_Serie', 'Ref_Proveedor', 'Obs_Tecnica',
             'Analisis_Situacion', 'Recomendaciones', 'Conclusiones',
             'Resolucion_Provisional', 'Obs_Res_Provisional',
-            'numero_albaran_reposicion', 'fecha_albaran_reposicion', 'numero_factura_abono', 'fecha_factura_abono'
+            'numero_albaran_reposicion', 'fecha_albaran_reposicion', 'numero_factura_abono', 'fecha_factura_abono',
+            'factura_origen'
         ]
         
         for campo in campos_a_insertar:
@@ -2925,7 +2928,23 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
                     datos_maestro[campo.lower()] = valor.upper() if valor else ''
                 else:
                     datos_maestro[campo.lower()] = valor
-        
+
+        # 1b. "Albarán Asociado" (pestaña Contabilidad) obligatorio para crear un expediente nuevo
+        es_nuevo_rma = not getattr(self, 'es_modo_edicion', False)
+        albaran_asociado = str(datos_maestro.get('numero_albaran') or '').strip()
+        if es_nuevo_rma and not albaran_asociado:
+            messagebox.showwarning(
+                "Albarán Asociado obligatorio",
+                "Para crear el expediente es obligatorio indicar el Albarán Asociado.\n\n"
+                "Diríjase a la pestaña \"💰 Contabilidad\" e introduzca el campo \"Albarán Asociado\".",
+                parent=self._ventana_ficha_actual())
+            try:
+                self.tabview.set("💰 Contabilidad")
+                self.entry_Numero_Albaran.focus_set()
+            except Exception:
+                pass
+            return
+
         # Campos automáticos/calculados
         if hasattr(self, 'es_modo_edicion') and self.es_modo_edicion:
             datos_maestro['codigo_rma'] = self.lbl_codigo_rma.cget("text").split(": ")[1]
@@ -3004,6 +3023,43 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
                     return
         except Exception:
             pass
+
+        # 2.6 Validación: el Albarán Asociado no debe estar ya en otro expediente (de cualquier
+        # estado). Solo admin / Dpto. Tecnico pueden autorizar la creación igualmente.
+        nota_autorizacion_albaran = ''
+        if es_nuevo_rma:
+            from lib.albaran_utils import extraer_albaranes
+            formatos_albaran = self._formatos_albaran()
+            if not extraer_albaranes(albaran_asociado, formatos_albaran):
+                continuar = messagebox.askyesno(
+                    "Formato de albarán no reconocido",
+                    f"El Albarán Asociado '{albaran_asociado}' no tiene el formato esperado "
+                    f"({' / '.join(formatos_albaran)}, p.ej. AL26/0007).\n\n"
+                    "No se puede hacer la comprobación completa de duplicados, por lo que es "
+                    "posible que el expediente ya exista con este mismo albarán.\n\n"
+                    "Se recomienda corregir el albarán con el formato correcto.\n\n"
+                    "¿Desea crear el expediente igualmente?",
+                    icon="warning",
+                    parent=self._ventana_ficha_actual())
+                if not continuar:
+                    try:
+                        self.tabview.set("💰 Contabilidad")
+                        self.entry_Numero_Albaran.focus_set()
+                    except Exception:
+                        pass
+                    return
+            coincidencias = self._buscar_expedientes_con_albaran(albaran_asociado, formatos_albaran)
+            if coincidencias is None:
+                return  # Error de BD, ya avisado
+            if coincidencias:
+                if not self._dialogo_albaran_duplicado(albaran_asociado, coincidencias):
+                    return
+                codigos = ', '.join(str(c[1]) for c in coincidencias)
+                nota_autorizacion_albaran = (
+                    f" Albarán Asociado '{albaran_asociado}' coincidente con: {codigos}."
+                    f" Creación autorizada por {self.username} ({self.rol}).")
+                logger.info(f"[ALBARAN_DUPLICADO] Creación autorizada por {self.username} ({self.rol}): "
+                            f"albarán '{albaran_asociado}' coincide con {codigos}")
 
         # 3. Inserción en la Base de Datos - Preparar todo para transacción atómica
         # ── Editores enriquecidos: sobreescribir con el JSON completo (formato + imágenes) ──
@@ -3087,6 +3143,7 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
             # 3c. Inserción en rma_historial
             num_articulos = len(self.articulos_data)
             descripcion = f"RMA creado. Cliente: {datos_maestro['cliente']}. Artículos: {num_articulos}. Total: {precio_total:.2f} €"
+            descripcion += nota_autorizacion_albaran
             sentencias.append(("""
                 INSERT INTO rma_historial (rma_id, fecha_cambio, usuario, descripcion_cambio)
                 VALUES (?, ?, ?, ?)
@@ -3249,6 +3306,7 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
             'Analisis_Situacion', 'Recomendaciones', 'Conclusiones',
             'Resolucion_Provisional', 'Obs_Res_Provisional',
             'numero_albaran_reposicion', 'fecha_albaran_reposicion', 'numero_factura_abono', 'fecha_factura_abono',
+            'factura_origen',
             'Aviso_Recepcion_Mensaje', 'Aviso_Recepcion_Sonido'
         ]
 
@@ -5237,6 +5295,196 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
         except Exception as e:
             logger.error(f"Error descargando autorización: {e}", exc_info=True)
             messagebox.showerror("Error", f"No se pudo descargar el archivo de autorización:\n{e}")
+
+    # Roles que pueden autorizar crear un expediente con un Albarán Asociado ya usado
+    ROLES_AUTORIZAN_ALBARAN_DUPLICADO = ("admin", "administrador", "Dpto. Tecnico")
+
+    def _ventana_ficha_actual(self):
+        """Toplevel de la ficha de expediente que se está guardando (para usarla como
+        parent de los diálogos y que no queden detrás)."""
+        try:
+            return self.entry_Numero_Albaran.winfo_toplevel()
+        except Exception:
+            return self
+
+    def _formatos_albaran(self):
+        """Formatos de Albarán Asociado configurados por el admin (globales, en la BD)."""
+        from lib.config_global import leer_config_global
+        from lib.albaran_utils import (CLAVE_FORMATOS_ALBARAN, FORMATOS_ALBARAN_POR_DEFECTO,
+                                       parsear_formatos_albaran)
+        texto = leer_config_global(self.master.conectar_db, CLAVE_FORMATOS_ALBARAN,
+                                   FORMATOS_ALBARAN_POR_DEFECTO)
+        return parsear_formatos_albaran(texto) or parsear_formatos_albaran(FORMATOS_ALBARAN_POR_DEFECTO)
+
+    def _buscar_expedientes_con_albaran(self, albaran, formatos):
+        """Busca expedientes (de cualquier estado) que compartan algún albarán con `albaran`.
+
+        - Si el texto contiene albaranes con formato reconocible, se extraen todos (puede
+          haber varios en el mismo campo, con cualquier separador) y se comparan uno a uno
+          con los albaranes de cada expediente, ignorando mayúsculas, espacios y ceros a
+          la izquierda.
+        - Si no, o si el expediente guardado no tiene ningún albarán con formato, se
+          compara el texto completo sin paréntesis, espacios ni mayúsculas.
+
+        Devuelve lista de (id, codigo_rma, cliente, estado, fecha_emision, albaranes_coincidentes),
+        o None si falla la consulta."""
+        from lib.albaran_utils import extraer_albaranes_detalle, extraer_albaranes, normalizar_albaran_libre
+
+        detalle_nuevo = extraer_albaranes_detalle(albaran, formatos)
+        claves_nuevas = {clave for clave, _, _ in detalle_nuevo}
+        libre_nuevo = normalizar_albaran_libre(albaran)
+        if not claves_nuevas and not libre_nuevo:
+            return []
+
+        # Prefiltro en SQL para no descargar todos los expedientes: el campo debe
+        # contener alguno de los números (sin ceros a la izquierda) o el texto libre.
+        condiciones, params = [], []
+        for numero in sorted({n for _, _, n in detalle_nuevo if n}):
+            condiciones.append("numero_albaran LIKE ?")
+            params.append(f"%{numero}%")
+        if libre_nuevo:
+            condiciones.append("replace(lower(numero_albaran), ' ', '') LIKE ?")
+            params.append(f"%{libre_nuevo}%")
+
+        conn, cursor = self.master.conectar_db()
+        if not conn:
+            return None
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, codigo_rma, cliente, estado, fecha_emision, numero_albaran FROM rma_maestro "
+                f"WHERE {' OR '.join(condiciones)} ORDER BY id DESC",
+                tuple(params))
+            filas = cursor.fetchall()
+        except Exception as e:
+            logger.error(f"Error comprobando duplicados de Albarán Asociado: {e}")
+            messagebox.showerror(
+                "Error",
+                f"No se pudo comprobar si el Albarán Asociado ya existe en otro expediente:\n{e}",
+                parent=self._ventana_ficha_actual())
+            return None
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        coincidencias = []
+        for rma_id, codigo, cliente, estado, fecha_emision, albaran_guardado in filas:
+            albaranes_guardados = extraer_albaranes(albaran_guardado, formatos)
+            comunes = [albaranes_guardados[c] for c in albaranes_guardados if c in claves_nuevas]
+            if comunes:
+                coincidencias.append((rma_id, codigo, cliente, estado, fecha_emision, ', '.join(comunes)))
+            elif (not albaranes_guardados or not claves_nuevas) and libre_nuevo \
+                    and normalizar_albaran_libre(albaran_guardado) == libre_nuevo:
+                coincidencias.append((rma_id, codigo, cliente, estado, fecha_emision,
+                                      str(albaran_guardado or '').strip()))
+        return coincidencias
+
+    def _dialogo_albaran_duplicado(self, albaran, coincidencias):
+        """Avisa de que el Albarán Asociado ya está en otros expedientes, con opción de
+        abrirlos. Devuelve True solo si un usuario autorizado (admin / Dpto. Tecnico)
+        pulsa "Autorizar y crear"; en cualquier otro caso False (no se crea)."""
+        ventana_ficha = self._ventana_ficha_actual()
+        puede_autorizar = self.rol in self.ROLES_AUTORIZAN_ALBARAN_DUPLICADO
+        resultado = {"autorizado": False}
+
+        dlg = ctk.CTkToplevel(ventana_ficha)
+        dlg.title("Albarán Asociado duplicado")
+        ancho, alto = 640, min(310 + 54 * len(coincidencias), 600)
+        dlg.geometry(f"{ancho}x{alto}")
+        dlg.resizable(False, True)
+        dlg.update_idletasks()
+        x = (dlg.winfo_screenwidth() // 2) - (ancho // 2)
+        y = (dlg.winfo_screenheight() // 2) - (alto // 2)
+        dlg.geometry(f"{ancho}x{alto}+{x}+{y}")
+        dlg.transient(ventana_ficha)
+        dlg.lift()
+        dlg.attributes('-topmost', True)
+        dlg.after(200, lambda: dlg.attributes('-topmost', False))
+
+        main = ctk.CTkFrame(dlg)
+        main.pack(fill="both", expand=True, padx=15, pady=15)
+
+        ctk.CTkLabel(main, text="⚠️ Albarán Asociado ya registrado",
+                     font=ctk.CTkFont(size=17, weight="bold"),
+                     text_color="orange").pack(pady=(0, 10))
+
+        n = len(coincidencias)
+        texto = (f"El Albarán Asociado '{albaran}' coincide con "
+                 f"{'otro expediente' if n == 1 else f'{n} expedientes'}:")
+        ctk.CTkLabel(main, text=texto, justify="left", wraplength=560).pack(anchor="w", pady=(0, 6))
+
+        lista = ctk.CTkScrollableFrame(main, height=min(54 * n, 240))
+        lista.pack(fill="x", pady=(0, 10))
+        lista.grid_columnconfigure(0, weight=1)
+
+        def abrir(rma_id, codigo):
+            if not messagebox.askyesno(
+                    "Abrir expediente",
+                    f"Se abrirá el expediente {codigo}.\n\n"
+                    "La ficha del nuevo expediente se cerrará SIN GUARDAR.\n\n¿Continuar?",
+                    parent=dlg):
+                return
+            dlg.destroy()
+            # Cerrar la ficha nueva antes de abrir otra: las fichas comparten los
+            # widgets/estado de la ventana principal y la nueva quedaría inservible.
+            try:
+                if ventana_ficha is not self and hasattr(ventana_ficha, '_on_closing'):
+                    ventana_ficha._on_closing()
+            except Exception as e:
+                logger.error(f"Error cerrando la ficha nueva: {e}")
+            self._abrir_editor_rma(rma_id=rma_id)
+
+        for i, (rma_id, codigo, cliente, estado, fecha_emision, albaranes_comunes) in enumerate(coincidencias):
+            fila = ctk.CTkFrame(lista, fg_color="transparent")
+            fila.grid(row=i, column=0, sticky="ew", pady=2)
+            fila.grid_columnconfigure(0, weight=1)
+            fecha_txt = f" · {fecha_emision}" if fecha_emision else ""
+            ctk.CTkLabel(fila, text=f"{codigo} · {cliente or ''} · {estado or ''}{fecha_txt}\n"
+                                    f"Albarán coincidente: {albaranes_comunes}",
+                         anchor="w", justify="left").grid(row=0, column=0, sticky="w", padx=5)
+            ctk.CTkButton(fila, text="📂 Abrir", width=80,
+                          command=lambda rid=rma_id, c=codigo: abrir(rid, c)
+                          ).grid(row=0, column=1, padx=5)
+
+        if puede_autorizar:
+            aviso = ("No se recomienda crear el expediente. Como usuario autorizado "
+                     "(admin / Dpto. Tecnico) puede autorizar su creación igualmente; "
+                     "quedará registrado en el historial.")
+        else:
+            aviso = ("No se puede crear el expediente con este Albarán Asociado. "
+                     "Solo un usuario del Dpto. Tecnico o el admin puede autorizarlo.")
+        ctk.CTkLabel(main, text=aviso, justify="left", wraplength=560,
+                     text_color="gray30").pack(anchor="w", pady=(0, 10))
+
+        botones = ctk.CTkFrame(main, fg_color="transparent")
+        botones.pack(pady=(5, 0))
+
+        def autorizar():
+            if messagebox.askyesno(
+                    "Confirmar autorización",
+                    f"¿Autoriza crear el expediente aunque el Albarán Asociado '{albaran}' "
+                    "ya esté en otro expediente?",
+                    parent=dlg):
+                resultado["autorizado"] = True
+                dlg.destroy()
+
+        if puede_autorizar:
+            ctk.CTkButton(botones, text="✔ Autorizar y crear", width=170,
+                          fg_color="#e67e22", hover_color="#ca6f1e",
+                          command=autorizar).pack(side="left", padx=8)
+        ctk.CTkButton(botones, text="✗ Cancelar", width=120,
+                      fg_color="#95a5a6", hover_color="#7f8c8d",
+                      command=dlg.destroy).pack(side="left", padx=8)
+
+        dlg.protocol("WM_DELETE_WINDOW", dlg.destroy)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.wait_window()
+        return resultado["autorizado"]
 
     def _mostrar_dialogo_cliente_no_existe(self, nombre_cliente):
         """

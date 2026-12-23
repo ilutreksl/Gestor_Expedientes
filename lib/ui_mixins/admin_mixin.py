@@ -18,7 +18,7 @@ class AdminMixin:
         # Crear ventana de menú
         menu_window = ctk.CTkToplevel(self)
         menu_window.title("Menú de Administración")
-        menu_window.geometry("650x550")
+        menu_window.geometry("650x620")
         menu_window.resizable(False, False)
         
         # Centrar la ventana
@@ -50,6 +50,8 @@ class AdminMixin:
             ("📱 Dispositivos QR Recepción", None, None, lambda: [menu_window.destroy(), self.mostrar_gestor_dispositivos_qr()]),
             ("📊 Gestionar Resultado Expediente", None, None, lambda: [menu_window.destroy(), self.mostrar_gestor_resultado_expediente()]),
             ("🏢 Gestionar Tipos de Cliente", None, None, lambda: [menu_window.destroy(), self.mostrar_gestor_tipos_cliente()]),
+            ("🔐 Inicio de Sesión", None, None, lambda: [menu_window.destroy(), self.mostrar_config_inicio_sesion()]),
+            ("📄 Formatos de Albarán Asociado", None, None, lambda: [menu_window.destroy(), self.mostrar_config_formatos_albaran()]),
         ]
         
         # Crear botones en 2 columnas
@@ -72,6 +74,159 @@ class AdminMixin:
                                   height=35,
                                   command=menu_window.destroy)
         btn_cerrar.grid(row=(len(botones) // 2) + 1, column=0, columnspan=2, padx=10, pady=(20, 10))
+
+    def _ventana_config_admin(self, titulo, ancho, alto):
+        """Crea una ventana modal centrada para las opciones globales de administración."""
+        ventana = ctk.CTkToplevel(self)
+        ventana.title(titulo)
+        ventana.resizable(False, False)
+        ventana.update_idletasks()
+        x = (ventana.winfo_screenwidth() // 2) - (ancho // 2)
+        y = (ventana.winfo_screenheight() // 2) - (alto // 2)
+        ventana.geometry(f"{ancho}x{alto}+{x}+{y}")
+        ventana.transient(self)
+        ventana.grab_set()
+        frame = ctk.CTkFrame(ventana)
+        frame.pack(fill="both", expand=True, padx=20, pady=20)
+        return ventana, frame
+
+    def mostrar_config_inicio_sesion(self):
+        """Opción global (todos los equipos): requerir o no contraseña al iniciar sesión.
+        El usuario admin siempre debe introducir su contraseña."""
+        from lib.login_config import (es_usuario_admin, leer_login_requiere_password,
+                                      guardar_login_requiere_password)
+        if not es_usuario_admin(self.username, self.rol):
+            messagebox.showerror("Acceso Denegado", "Solo el administrador puede cambiar esta opción.")
+            return
+
+        ventana, frame = self._ventana_config_admin("Inicio de Sesión", 520, 290)
+
+        ctk.CTkLabel(frame, text="🔐 Inicio de Sesión",
+                     font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(5, 15))
+
+        valor_original = leer_login_requiere_password(self.master.conectar_db)
+        var_requiere = tk.BooleanVar(value=valor_original)
+        ctk.CTkCheckBox(frame, text="Requerir contraseña para iniciar sesión",
+                        variable=var_requiere).pack(anchor="w", padx=15, pady=5)
+
+        ctk.CTkLabel(frame,
+                     text="Si se desmarca, los usuarios podrán entrar solo con su nombre de usuario.\n"
+                          "Afecta a todos los equipos. El usuario admin siempre debe introducir "
+                          "su contraseña.",
+                     font=ctk.CTkFont(size=11), text_color="gray40",
+                     justify="left", wraplength=450).pack(anchor="w", padx=15, pady=(5, 15))
+
+        def guardar():
+            nuevo = bool(var_requiere.get())
+            if nuevo != valor_original:
+                if not guardar_login_requiere_password(self.master.conectar_db, nuevo):
+                    messagebox.showerror("Error", "No se pudo guardar la opción.", parent=ventana)
+                    return
+                logger.info(f"Usuario {self.username} ha {'activado' if nuevo else 'desactivado'} "
+                            f"la contraseña obligatoria en el inicio de sesión")
+            messagebox.showinfo("Guardado", "Opción de inicio de sesión guardada.", parent=ventana)
+            ventana.destroy()
+
+        botones = ctk.CTkFrame(frame, fg_color="transparent")
+        botones.pack(pady=10)
+        ctk.CTkButton(botones, text="💾 Guardar", width=130, fg_color="green",
+                      hover_color="darkgreen", command=guardar).pack(side="left", padx=8)
+        ctk.CTkButton(botones, text="✗ Cancelar", width=130, fg_color="#95a5a6",
+                      hover_color="#7f8c8d", command=ventana.destroy).pack(side="left", padx=8)
+
+    def mostrar_config_formatos_albaran(self):
+        """Formatos globales (todos los equipos) del campo "Albarán Asociado", usados al
+        crear un expediente para detectar albaranes ya registrados en otros expedientes."""
+        from lib.login_config import es_usuario_admin
+        from lib.config_global import leer_config_global, guardar_config_global
+        from lib.albaran_utils import (CLAVE_FORMATOS_ALBARAN, FORMATOS_ALBARAN_POR_DEFECTO,
+                                       parsear_formatos_albaran, validar_formato_albaran,
+                                       extraer_albaranes)
+        if not es_usuario_admin(self.username, self.rol):
+            messagebox.showerror("Acceso Denegado", "Solo el administrador puede cambiar esta opción.")
+            return
+
+        ventana, frame = self._ventana_config_admin("Formatos de Albarán Asociado", 640, 560)
+
+        ctk.CTkLabel(frame, text="📄 Formatos de Albarán Asociado",
+                     font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(5, 10))
+
+        ctk.CTkLabel(
+            frame,
+            text="Se usan al crear un expediente para localizar cada albarán dentro del campo "
+                 "\"Albarán Asociado\" (aunque haya varios, separados por -, /, _, \\, comas, etc.) "
+                 "y avisar si alguno ya está en otro expediente.\n\n"
+                 "Un formato por línea:  {Y} = año (2 o 4 cifras),  {N} = número "
+                 "(se ignoran los ceros a la izquierda).\n"
+                 "Ejemplo: AL{Y}/{N}  →  AL26/0007\n\n"
+                 "Si cambia el formato, añada el nuevo en otra línea y mantenga el anterior "
+                 "para que se sigan comprobando los expedientes antiguos.\n"
+                 "Afecta a todos los equipos.",
+            font=ctk.CTkFont(size=11), text_color="gray40",
+            justify="left", wraplength=570).pack(anchor="w", padx=10, pady=(0, 10))
+
+        valor_original = parsear_formatos_albaran(
+            leer_config_global(self.master.conectar_db, CLAVE_FORMATOS_ALBARAN,
+                               FORMATOS_ALBARAN_POR_DEFECTO))
+        txt = ctk.CTkTextbox(frame, height=90, width=320)
+        txt.pack(anchor="w", padx=10, pady=5)
+        txt.insert("1.0", "\n".join(valor_original))
+
+        # Prueba rápida de los formatos escritos
+        prueba = ctk.CTkFrame(frame, fg_color="transparent")
+        prueba.pack(fill="x", padx=10, pady=(10, 0))
+        ctk.CTkLabel(prueba, text="Probar con:").pack(side="left")
+        entry_prueba = ctk.CTkEntry(prueba, width=300,
+                                    placeholder_text="Ej: AL26/0007 - AL26/10 (F-123)")
+        entry_prueba.pack(side="left", padx=8)
+        lbl_resultado = ctk.CTkLabel(frame, text="", font=ctk.CTkFont(size=11),
+                                     justify="left", wraplength=570)
+        lbl_resultado.pack(anchor="w", padx=10, pady=5)
+
+        def leer_formatos():
+            formatos = parsear_formatos_albaran(txt.get("1.0", "end-1c"))
+            if not formatos:
+                return formatos, ["Debe indicar al menos un formato (p.ej. AL{Y}/{N})."]
+            return formatos, [e for e in (validar_formato_albaran(f) for f in formatos) if e]
+
+        def probar():
+            formatos, errores = leer_formatos()
+            if errores:
+                lbl_resultado.configure(text="\n".join(errores), text_color="red")
+                return
+            encontrados = extraer_albaranes(entry_prueba.get(), formatos)
+            if encontrados:
+                lbl_resultado.configure(
+                    text="Albaranes detectados: " + ", ".join(encontrados.values()),
+                    text_color="green")
+            else:
+                lbl_resultado.configure(text="No se ha detectado ningún albarán con estos formatos.",
+                                        text_color="orange")
+
+        ctk.CTkButton(prueba, text="🔍 Probar", width=90, command=probar).pack(side="left")
+        entry_prueba.bind("<Return>", lambda e: probar())
+
+        def guardar():
+            formatos, errores = leer_formatos()
+            if errores:
+                messagebox.showerror("Formatos no válidos", "\n".join(errores), parent=ventana)
+                return
+            if formatos != valor_original:
+                if not guardar_config_global(self.master.conectar_db, CLAVE_FORMATOS_ALBARAN,
+                                             "\n".join(formatos)):
+                    messagebox.showerror("Error", "No se pudieron guardar los formatos.", parent=ventana)
+                    return
+                logger.info(f"Usuario {self.username} ha cambiado los formatos de Albarán Asociado a: "
+                            f"{' | '.join(formatos)}")
+            messagebox.showinfo("Guardado", "Formatos de Albarán Asociado guardados.", parent=ventana)
+            ventana.destroy()
+
+        botones = ctk.CTkFrame(frame, fg_color="transparent")
+        botones.pack(side="bottom", pady=10)
+        ctk.CTkButton(botones, text="💾 Guardar", width=130, fg_color="green",
+                      hover_color="darkgreen", command=guardar).pack(side="left", padx=8)
+        ctk.CTkButton(botones, text="✗ Cancelar", width=130, fg_color="#95a5a6",
+                      hover_color="#7f8c8d", command=ventana.destroy).pack(side="left", padx=8)
 
     def mostrar_admin_avisos(self):
         """Muestra el panel de administración de avisos (solo para admin)."""
