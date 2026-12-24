@@ -11,22 +11,27 @@ from lib.app_core import _get_cached_query, invalidate_cache, ejecutar_transacci
 class RmaEditorMixin:
     # Editores enriquecidos de la pestaña Técnica: (sufijo de entry_*, texto del botón).
     # La columna de rma_maestro es el sufijo en minúsculas (obs_tecnica, analisis_situacion...).
+    # 'Previa' es una nota interna: NO va al informe Word, pero alimenta las
+    # observaciones de la Solicitud de RMA (ver autorrellena_pdf).
     SECCIONES_TECNICA = (
-        ('Obs_Tecnica',        "🔧 Obs. Técnicas"),
+        ('Previa',             "📝 Previa"),
         ('Analisis_Situacion', "📋 Análisis de la Situación"),
+        ('Obs_Tecnica',        "🔧 Obs. Técnicas"),
         ('Recomendaciones',    "💡 Recomendaciones"),
         ('Conclusiones',       "✅ Conclusiones"),
     )
+    # Sub-pestaña final de la pestaña Técnica con los campos del proveedor (sin editor).
+    SUBPESTANA_RMA_PROVEEDOR = ('RMA_Proveedor', "📦 RMA Proveedor")
 
     def _mostrar_seccion_tecnica(self, clave):
-        """Muestra el editor de la sección indicada en la pestaña Técnica y oculta el resto."""
+        """Muestra el panel de la sub-pestaña indicada en la pestaña Técnica y oculta el resto."""
         secciones = getattr(self, '_secciones_tecnica', None)
         if not secciones or clave not in secciones:
             return
         for c, info in secciones.items():
             if c != clave:
-                info['editor'].pack_forget()
-        secciones[clave]['editor'].pack(fill="both", expand=True)
+                info['panel'].pack_forget()
+        secciones[clave]['panel'].pack(fill="both", expand=True)
         self._seccion_tecnica_activa = clave
         for c in secciones:
             self._actualizar_boton_seccion_tecnica(c)
@@ -40,7 +45,9 @@ class RmaEditorMixin:
         try:
             if not info['boton'].winfo_exists():
                 return
-            texto = info['etiqueta'] + ("  ●" if info['editor'].tiene_contenido() else "")
+            editor = info.get('editor')
+            con_contenido = editor is not None and editor.tiene_contenido()
+            texto = info['etiqueta'] + ("  ●" if con_contenido else "")
             if clave == getattr(self, '_seccion_tecnica_activa', None):
                 info['boton'].configure(
                     text=texto,
@@ -1174,37 +1181,21 @@ class RmaEditorMixin:
                     print(f'Error iniciando verificación periódica: {e}')
         except Exception as e:
             print(f'Error configurando sincronización inversa: {e}')
-        # Fila 0: RMA Proveedor (label cambiado a 'RMA Proveedor')
-        self.crear_campo(info_tecnica_frame, 0, "RMA Proveedor:", "Rma_Proveedor")
-        # Fila 1: Modelo
-        self.crear_campo(info_tecnica_frame, 1, "Modelo:", "Modelo")
-        # Fila 2: N. Serie
-        self.crear_campo(info_tecnica_frame, 2, "N. Serie:", "N_Serie")
-        # Fila 3: Ref. Proveedor
-        self.crear_campo(info_tecnica_frame, 3, "Ref. Proveedor:", "Ref_Proveedor")
-        # Fila 4: Número de Orden/Partida
-        self.crear_campo(info_tecnica_frame, 4, "Nº ORDER:", "Num_Order")
-        # Fila 5: Observaciones Técnicas + secciones del informe — Editores enriquecidos
-        # Un selector de botones alterna qué editor se muestra en el mismo hueco.
-        # Cada sección tiene su propio RichTextEditor (cada uno conserva sus
-        # imágenes y formato) y se guarda en su propia columna de rma_maestro.
-        ctk.CTkLabel(info_tecnica_frame, text="Observaciones / Informe:").grid(
-            row=5, column=0, padx=10, pady=5, sticky="nw"
-        )
-        info_tecnica_frame.grid_rowconfigure(5, weight=1)
+        # Sub-pestañas de la pestaña Técnica (fila de botones arriba):
+        #   Previa | Análisis | Obs. Técnicas | Recomendaciones | Conclusiones | RMA Proveedor
+        # Cada sección de texto tiene su propio RichTextEditor (conserva imágenes y
+        # formato) y se guarda en su propia columna de rma_maestro. "RMA Proveedor"
+        # agrupa los campos del proveedor y el botón de Solicitud de RMA.
+        info_tecnica_frame.grid_columnconfigure(0, weight=1)
+        info_tecnica_frame.grid_rowconfigure(1, weight=1)
 
-        secciones_frame = ctk.CTkFrame(info_tecnica_frame, fg_color="transparent")
-        secciones_frame.grid(row=5, column=1, padx=10, pady=5, sticky="nsew")
-        secciones_frame.grid_columnconfigure(0, weight=1)
-        secciones_frame.grid_rowconfigure(1, weight=1)
+        selector_frame = ctk.CTkFrame(info_tecnica_frame, fg_color="transparent")
+        selector_frame.grid(row=0, column=0, sticky="w", padx=10, pady=(0, 6))
 
-        selector_frame = ctk.CTkFrame(secciones_frame, fg_color="transparent")
-        selector_frame.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        editores_container = tk.Frame(info_tecnica_frame)
+        editores_container.grid(row=1, column=0, sticky="nsew", padx=10, pady=5)
 
-        editores_container = tk.Frame(secciones_frame)
-        editores_container.grid(row=1, column=0, sticky="nsew")
-
-        self._secciones_tecnica = {}   # clave -> {'editor', 'boton', 'etiqueta'}
+        self._secciones_tecnica = {}   # clave -> {'panel', 'editor', 'boton', 'etiqueta'}
         self._seccion_tecnica_activa = None
         for clave, etiqueta in self.SECCIONES_TECNICA:
             editor = RichTextEditor(
@@ -1227,16 +1218,36 @@ class RmaEditorMixin:
                 command=lambda c=clave: self._mostrar_seccion_tecnica(c),
             )
             boton.pack(side="left", padx=(0, 6))
-            self._secciones_tecnica[clave] = {'editor': editor, 'boton': boton, 'etiqueta': etiqueta}
+            self._secciones_tecnica[clave] = {'panel': editor, 'editor': editor,
+                                              'boton': boton, 'etiqueta': etiqueta}
 
-        self._mostrar_seccion_tecnica(self.SECCIONES_TECNICA[0][0])
-
-        # Botón para generar la Solicitud de RMA desde la plantilla PDF
+        # Sub-pestaña "RMA Proveedor": campos del proveedor + Solicitud de RMA
+        clave_prov, etiqueta_prov = self.SUBPESTANA_RMA_PROVEEDOR
+        rma_prov_panel = ctk.CTkFrame(editores_container, fg_color="transparent")
+        rma_prov_panel.grid_columnconfigure(1, weight=1)
+        self.crear_campo(rma_prov_panel, 0, "RMA Proveedor:", "Rma_Proveedor")
+        self.crear_campo(rma_prov_panel, 1, "Modelo:", "Modelo")
+        self.crear_campo(rma_prov_panel, 2, "N. Serie:", "N_Serie")
+        self.crear_campo(rma_prov_panel, 3, "Ref. Proveedor:", "Ref_Proveedor")
+        self.crear_campo(rma_prov_panel, 4, "Nº ORDER:", "Num_Order")
+        # Las observaciones de la plantilla se toman de la sub-pestaña "Previa"
         ctk.CTkButton(
-            info_tecnica_frame,
+            rma_prov_panel,
             text="Generar Solicitud de RMA",
             command=self.autorrellena_pdf
-        ).grid(row=6, column=1, padx=10, pady=(8, 12), sticky="e")
+        ).grid(row=5, column=1, padx=10, pady=(12, 12), sticky="e")
+        boton_prov = ctk.CTkButton(
+            selector_frame,
+            text=etiqueta_prov,
+            width=0,
+            height=28,
+            command=lambda c=clave_prov: self._mostrar_seccion_tecnica(c),
+        )
+        boton_prov.pack(side="left", padx=(0, 6))
+        self._secciones_tecnica[clave_prov] = {'panel': rma_prov_panel, 'editor': None,
+                                               'boton': boton_prov, 'etiqueta': etiqueta_prov}
+
+        self._mostrar_seccion_tecnica(self.SECCIONES_TECNICA[0][0])
 
         # C) PESTAÑA ARTÍCULOS (Mantener la lógica de listado y añadir artículo)
         articulos_tab.grid_columnconfigure(0, weight=1)
@@ -3504,28 +3515,34 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
         # Obtener datos del RMA desde Turso usando la conexión de la aplicación
         try:
             conn, cursor = self.master.conectar_db()
-            cursor.execute("SELECT codigo_rma, modelo, n_serie, obs_tecnica FROM rma_maestro WHERE codigo_rma = ?", (codigo_rma,))
+            cursor.execute("SELECT codigo_rma, modelo, n_serie, obs_tecnica, previa FROM rma_maestro WHERE codigo_rma = ?", (codigo_rma,))
             datos_rma = cursor.fetchone()
             conn.close()
-            
+
             if not datos_rma:
                 messagebox.showerror("Error", f"No se encontraron datos para el RMA {codigo_rma} en la base de datos.")
                 return
-            
-            codigo_bd, modelo, n_serie, obs_tecnica = datos_rma
-            
-            # ── Si obs_tecnica es JSON del editor enriquecido, extraer texto plano ──
-            if obs_tecnica and '"version"' in str(obs_tecnica):
-                try:
-                    import json as _json
-                    _data = _json.loads(obs_tecnica)
-                    obs_tecnica = " ".join(
-                        seg.get("content", "")
-                        for seg in _data.get("segments", [])
-                        if seg.get("type") == "text"
-                    ).strip()
-                except Exception:
-                    pass  # Si falla el parse, usar el valor tal cual
+
+            codigo_bd, modelo, n_serie, obs_tecnica_raw, previa_raw = datos_rma
+
+            def _texto_plano(valor):
+                """Extrae el texto plano del JSON del editor enriquecido (o devuelve el valor tal cual)."""
+                if valor and '"version"' in str(valor):
+                    try:
+                        import json as _json
+                        _data = _json.loads(valor)
+                        return " ".join(
+                            seg.get("content", "")
+                            for seg in _data.get("segments", [])
+                            if seg.get("type") == "text"
+                        ).strip()
+                    except Exception:
+                        pass  # Si falla el parse, usar el valor tal cual
+                return (valor or "").strip()
+
+            # Observaciones de la plantilla: texto de la sub-pestaña "Previa".
+            # Si está vacía (expedientes anteriores), se usa Obs. Técnicas como antes.
+            obs_tecnica = _texto_plano(previa_raw) or _texto_plano(obs_tecnica_raw)
             
             # Debug: Mostrar datos obtenidos de Turso
             print(f"DEBUG PDF - Datos desde TURSO para {codigo_bd}:")
@@ -4333,7 +4350,7 @@ DATOS RELACIONADOS QUE SE ELIMINARÁN:
                     valores_a_actualizar.append(valor_nuevo)
 
             elif valores_son_diferentes(valor_antiguo, valor_nuevo):
-                if columna_db not in ('obs_tecnica', 'analisis_situacion', 'recomendaciones', 'conclusiones'):
+                if columna_db not in ('obs_tecnica', 'analisis_situacion', 'recomendaciones', 'conclusiones', 'previa'):
                     self.guardar_cambio_historial(rma_id, columna_db.title().replace('_', ' '), str(valor_antiguo), str(valor_nuevo), cursor=cursor)
                 if columna_db in campos_bloqueados_si_resultado:
                     logger.info(f"[RESOLUCION_PROVISIONAL] RMA {rma_id}: '{columna_db}' '{valor_antiguo}' -> '{valor_nuevo}' (usuario={self.username})")

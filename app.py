@@ -668,6 +668,8 @@ class VentanaPrincipal(ctk.CTkToplevel, BusquedaMixin, DashboardMixin, TareasDas
                 'analisis_situacion': "TEXT DEFAULT ''",
                 'recomendaciones': "TEXT DEFAULT ''",
                 'conclusiones': "TEXT DEFAULT ''",
+                # Nota "Previa" (no va al informe; alimenta la Solicitud de RMA)
+                'previa': "TEXT DEFAULT ''",
             }
 
             try:

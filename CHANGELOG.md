@@ -1,3 +1,10 @@
+Cambio V.1.2.29 - 🔧 Pestaña Técnica reorganizada en sub-pestañas
+
+- En la pestaña "🔧 Técnica" de la ficha del expediente, las secciones de texto pasan a ser sub-pestañas en la parte de arriba, en este orden: "📝 Previa", "📋 Análisis de la Situación", "🔧 Obs. Técnicas", "💡 Recomendaciones", "✅ Conclusiones" y "📦 RMA Proveedor". Siguen mostrando "●" cuando tienen contenido.
+- Nueva sub-pestaña "📝 Previa", con el mismo editor enriquecido que las demás, para añadir cualquier comentario. Es la que se muestra al abrir el expediente y no aparece en el Informe (Word). Se guarda en la nueva columna previa de la base de datos (migración automática).
+- Nueva sub-pestaña "📦 RMA Proveedor", que reúne los campos RMA Proveedor, Modelo, N. Serie, Ref. Proveedor y Nº ORDER, y el botón "Generar Solicitud de RMA".
+- "Generar Solicitud de RMA" rellena ahora las observaciones de la plantilla con el texto de "Previa". Si "Previa" está vacía (por ejemplo, en expedientes anteriores), se usa "Obs. Técnicas" como hasta ahora. Recuerda guardar el expediente antes de generar la solicitud.
+
 Cambio V.1.2.28 - 🔐 Albarán Asociado obligatorio e inicio de sesión configurable
 
 - En la pestaña "💰 Contabilidad" de la ficha, el campo "Número Albarán" pasa a llamarse "Albarán Asociado" (mantiene el botón 🔍 para buscar y adjuntar el albarán).
